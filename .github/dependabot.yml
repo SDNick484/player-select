@@ -7,8 +7,21 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
     commit-message:
       prefix: "ci"
     groups:
       actions:
+        patterns: ["*"]
+
+  # The test-only Playwright pin in tests/browser/requirements.txt. The product itself has no dependencies.
+  - package-ecosystem: pip
+    directory: /tests/browser
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"
+    groups:
+      browser-tests:
         patterns: ["*"]
