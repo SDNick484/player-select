@@ -20,6 +20,9 @@
 # Prints "ALL OK" last. It tests the commit that is checked out (HEAD), not uncommitted changes, and
 # needs the history back to OLD_SHA. What it cannot show: OpenRC as PID 1, the real network, and the
 # real data.
+#
+# `a && b || fail` is meant as it reads: fail when either is false.
+# shellcheck disable=SC2015
 set -eu
 
 # The ha-deploy commit this was written against. Bump it with the contract.
