@@ -77,16 +77,30 @@ jobs:
           python -m unittest discover -v -s tests/browser -p 'test_*.py' 2>&1 | tee page.log
           if grep -Ei '\.\.\. skipped|skipped=' page.log; then echo "::error::a test was skipped"; exit 1; fi
 
-  # install/alpine.sh run three times (and once refused) inside python:3.12-alpine, with apk, rc-*, wget and ip
-  # stubbed; then the installed server is started as the games user and asked for /healthz. Alpine is the primary
-  # target, so this runs on the real musl / BusyBox userland.
+  # install/alpine.sh inside python:3.12-alpine, with apk, rc-*, wget and ip stubbed: a fresh install, two re-runs,
+  # refusals, and an upgrade of an install in the old /home/games layout. The installed server is started as its
+  # service user and asked for /healthz. Alpine is the primary target, so this runs on the real musl / BusyBox
+  # userland. No `name:` here or on `release`: the deploy host's registry waits for both checks by these names
+  # (README, Continuous deployment), and a check name in that list cannot contain a comma.
   installer:
-    name: Alpine installer, run three times (python:3.12-alpine)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker run --rm -v "$PWD:/src:ro" python:3.12-alpine sh /src/tests/installer/check.sh
+
+  # The real deployer (ha-deploy, pinned in the script) in the deploy host's Alpine release: an install in the old
+  # layout, the README's move to /var/lib/player-select, adopt, deploy, and an automatic rollback. The deployer only
+  # deploys commits whose checks passed, so this job is what keeps a broken build, init script, or installer off the
+  # host. It needs the history: the old layout is installed from the commit that had it.
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
 
   lint:
     name: Lint (shellcheck, py_compile, systemd-analyze)

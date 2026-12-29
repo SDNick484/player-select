@@ -1,0 +1,30 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL and the pins this file must stay inside are in the deploy host's own registry.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "player-select"
+services = ["player-select"]
+# python3 runs the server; sqlite is the command line tool backup.sh uses. The installer's other
+# packages (tzdata, ca-certificates) are the host's business, not this app's.
+apk_packages = ["python3", "sqlite"]
+# data/ (the database, staged imports, nightly backups) and persons.json. Snapshotted before every
+# deploy and put back after a failed one.
+data_dirs = ["/var/lib/player-select"]
+# Fourteen nightly copies of the same database: a snapshot of them adds nothing, and a rollback
+# must not take one away.
+snapshot_exclude = ["/var/lib/player-select/data/backups"]
+build = ["sh", "deploy/build.sh"]
+# Changes to these alone don't change what runs, so they don't need a deploy.
+ignore_paths = [".github", ".gitignore", "LICENSE", "README.md", "adapters", "contrib", "docs", "install", "tests"]
+
+# No migrate: the server creates and migrates its schema when it starts.
+[init_scripts]
+player-select = "deploy/player-select.initd"
+
+# Takes the place of the block the installer keeps in the service user's crontab, which runs the
+# backup.sh a plain install left in /opt/player-select.
+[[cron]]
+name = "backup"
+period = "daily"
+script = "deploy/backup-job.sh"

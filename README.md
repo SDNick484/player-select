@@ -24,6 +24,7 @@ The page is a single HTML file with no build step. Data lives in one SQLite file
 | `data_static/gameeye_id_maps.json` | GameEye platform, category and ownership names (the backup contains only IDs) |
 | `backup.sh` | Online SQLite backup, keeps 14 days |
 | `install/alpine.sh` | Installer for Alpine Linux (OpenRC); works well in a small Proxmox LXC |
+| `deploy/` | The OpenRC service script, the list of what ships (`build.sh`), and what [ha-deploy](#continuous-deployment) needs |
 | `contrib/systemd/` | Service, backup service and backup timer for systemd hosts |
 | `adapters/README.md` | The contract for future digital-library adapters (none exist yet) |
 | `docs/superpowers/` | The v1 design spec and plan |
@@ -51,14 +52,17 @@ sh install/alpine.sh
 Run it as root. The installer sets up:
 - the `sqlite` package (for backups), plus `python3`, `tzdata` and `ca-certificates`
 - the code in `/opt/player-select`, owned by root
-- the stock Alpine `games` account, reused as it is. Nothing about it is modified; all paths are explicit.
-- the data in `/home/games/data` (mode 0700): the database, `imports/` (staged uploads) and `backups/`, each mode 0700
-- a placeholder `/home/games/persons.json`, written once (mode 0600) and never overwritten
-- a nightly backup, added as its own marked block in the `games` user's crontab (default 03:30)
+- an unprivileged `player-select` account with no login shell
+- the data in `/var/lib/player-select/data` (mode 0700): the database, `imports/` (staged uploads) and `backups/`, each mode 0700
+- a placeholder `/var/lib/player-select/persons.json`, written once (mode 0600) and never overwritten
+- a nightly backup, added as its own marked block in the `player-select` user's crontab (default 03:30)
 - the catalog as an OpenRC service, `player-select`, on port 8486
+- the service's settings in `/etc/conf.d/player-select`: port, header link, user, and paths. Edit them with `vim /etc/conf.d/player-select`, then `rc-service player-select restart`
 - your options in `/etc/player-select.conf`, so a re-run keeps them
 
-Re-running the installer updates the code and keeps your data, `persons.json` and options. Options are environment variables; pass one again only to change it:
+**Installed before `/var/lib/player-select`?** Earlier versions ran as the stock `games` account with everything in `/home/games`. Re-running the installer moves nothing: it writes that user and those paths into `/etc/conf.d/player-select`, and the service goes on using them. Where this page says `/var/lib/player-select` and `player-select:player-select`, read `/home/games` and `games:games`; the logs are in `/home/games/logs` instead of `/var/log/player-select`.
+
+Re-running the installer updates the code and keeps your data, `persons.json`, settings, and options. Options are environment variables; pass one again only to change it:
 - `PORT`: the catalog's port (default `8486`).
 - `NAV=Label=URL`: adds a header link, with no spaces in it. `NAV=` (empty) removes it.
 - `TZ_NAME`: sets the system time zone, for example `Europe/Lisbon`.
@@ -82,7 +86,7 @@ The picker is seeded from `persons.json`, a JSON list of `{name, color}` objects
 Edit it, then restart the service:
 
 ```sh
-vim /home/games/persons.json
+vim /var/lib/player-select/persons.json
 rc-service player-select restart
 ```
 
@@ -148,7 +152,7 @@ Every response carries `X-PlayerSelect-Server: 1` and `X-PlayerSelect-Api: 1`. R
 | Method | Path | |
 |---|---|---|
 | GET | `/`, `/games`, `/items`, `/up-next`, `/duplicates`, `/import` | The page (a trailing slash is fine) |
-| GET | `/healthz` | `ok` |
+| GET | `/healthz` | `{"status": "ok", "commit": "<sha>"}`. `commit` is the full SHA of the installed commit, left out when it is not known |
 | GET | `/api/catalog` | The whole read model: persons, platforms, works, copies, meta, play state, Up next, duplicate groups, last import. Has an `ETag`; `304` for a matching `If-None-Match` |
 | PUT | `/api/play-state` | `{"person": 3, "work": 31, "status": "finished", "note": "..."}`. `"status": ""` deletes the row. Returns the value it replaced as `previous` |
 | PUT | `/api/up-next` | `{"person": 3, "order": [31, 52]}`. The list must be exactly that person's current Up next set (409 `order_mismatch` otherwise) |
@@ -183,19 +187,23 @@ A `W/"…"` ETag there is fine. A missing `ETag` header is not: without it the p
 
 | Path | What |
 |---|---|
-| `/home/games/data/player_select.db` | The SQLite database (WAL mode, so `-wal` and `-shm` files sit beside it) |
-| `/home/games/data/imports/` | Staged uploads, `<sha256>.ged` and `<sha256>.csv`, mode 0600 |
-| `/home/games/data/backups/` | Nightly copies, `player_select-YYYY-MM-DD.db` |
-| `/home/games/persons.json` | The person seed |
-| `/home/games/.player-select-env` | Reserved for future [adapters](adapters/README.md); the server never reads it |
+| `/var/lib/player-select/data/player_select.db` | The SQLite database (WAL mode, so `-wal` and `-shm` files sit beside it) |
+| `/var/lib/player-select/data/imports/` | Staged uploads, `<sha256>.ged` and `<sha256>.csv`, mode 0600 |
+| `/var/lib/player-select/data/backups/` | Nightly copies, `player_select-YYYY-MM-DD.db` |
+| `/var/lib/player-select/persons.json` | The person seed |
+| `/var/lib/player-select/.player-select-env` | Reserved for future [adapters](adapters/README.md); the server never reads it |
+| `/var/log/player-select/` | `server.log` and `backup.log` |
+| `/etc/conf.d/player-select` | The service's settings |
 | `/etc/player-select.conf` | Remembered installer options |
+
+An older install has the first five in `/home/games` and its logs in `/home/games/logs`; `/etc/conf.d/player-select` says which. The units in `contrib/systemd/` use `/home/games` too.
 
 The database holds things no import can recreate: play state, notes, merges and splits, removal reasons. Back it up.
 
 `backup.sh` uses SQLite's online backup (`.backup`), which is safe while the server runs. It writes `backups/player_select-YYYY-MM-DD.db` (to a temporary name first, so a failed run never replaces that day's good copy) and deletes copies older than 14 days. Backups are mode 0600, and the server creates its own files owner-only too (umask 077). The installer schedules it nightly; to run it now:
 
 ```sh
-su -s /bin/sh games -c '/opt/player-select/backup.sh /home/games/data'
+su -s /bin/sh player-select -c '/opt/player-select/backup.sh /var/lib/player-select/data'
 ```
 
 Copy `backups/` to another machine as well. A backup in the same container does not protect against losing the container.
@@ -204,13 +212,104 @@ Copy `backups/` to another machine as well. A backup in the same container does 
 
 ```sh
 rc-service player-select stop
-cp /home/games/data/backups/player_select-2026-11-07.db /home/games/data/player_select.db
-rm -f /home/games/data/player_select.db-wal /home/games/data/player_select.db-shm
-chown games:games /home/games/data/player_select.db
+cp /var/lib/player-select/data/backups/player_select-2026-11-07.db /var/lib/player-select/data/player_select.db
+rm -f /var/lib/player-select/data/player_select.db-wal /var/lib/player-select/data/player_select.db-shm
+chown player-select:player-select /var/lib/player-select/data/player_select.db
 rc-service player-select start
 ```
 
 Remove the `-wal` and `-shm` files: left over from the old database, they would be applied to the restored one. On systemd, use `systemctl stop player-select` and `systemctl start player-select`.
+
+## Continuous deployment
+
+The installer is how Player Select gets onto a host. After that, [ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode can deploy every green merge to `main` by itself. You don't need it: without it, upgrade by pulling and running the installer again.
+
+| File | What ha-deploy does with it |
+|---|---|
+| `deploy/app.toml` | The manifest: the service, its user, its packages, and its data directory |
+| `deploy/build.sh` | Builds a release, without root. The installer uses the same script, so both ship the same files |
+| `deploy/player-select.initd` | The OpenRC service script, the same one the installer installs. It runs `/opt/player-select/current` when that exists, and `/opt/player-select` otherwise |
+| `deploy/backup-job.sh` | The nightly backup, run from `/etc/periodic/daily` as the service user in place of the installer's crontab block, so `BACKUP_SCHEDULE` no longer applies |
+
+A release lives in `/opt/player-select/releases/<commit>` and `/opt/player-select/current` points at the running one. Before each deploy ha-deploy snapshots `/var/lib/player-select` (without `data/backups/`), then restarts the service and checks that `/healthz` reports the commit it deployed. If it does not, the previous release and the snapshot go back.
+
+Because the snapshot covers only `/var/lib/player-select`, a release refuses to start with its data or persons file anywhere else, or as any user but `player-select`. Once `/opt/player-select/current` exists, the installer changes nothing and says so, and `backup.sh` is `/opt/player-select/current/backup.sh`.
+
+### Adopting an existing install
+
+Do this once, attended. `<owner>` is the GitHub account the host deploys from.
+
+1. Merge, and wait for CI on `main`.
+2. As `deploy`, clone the repository for the deployer:
+
+   ```sh
+   su -s /bin/sh deploy -c 'git clone https://github.com/<owner>/player-select.git /srv/apps/player-select'
+   ```
+3. As root, add this line to `/etc/ha-deploy/projects.conf` (`vim /etc/ha-deploy/projects.conf`). The port is the host's own: use the `PORT` this install has.
+
+   ```
+   player-select name="Player Select" mode=release repo=<owner>/player-select src=/srv/apps/player-select dest=/opt/player-select service=player-select user=player-select health=http://127.0.0.1:<port>/healthz checks="release,installer"
+   ```
+4. Check the manifest against that line, then load it:
+
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy manifest-check /srv/apps/player-select/deploy/app.toml --project player-select'
+   rc-service ha-deploy reload
+   ```
+5. As root, bring the install up to the merged commit with the installer, from a clone that belongs to root (never the one `deploy` can change). It moves nothing. It writes `/etc/conf.d/player-select` and makes `/healthz` report the commit, which must be one that has `deploy/app.toml`.
+
+   ```sh
+   git clone https://github.com/<owner>/player-select.git /usr/local/src/player-select
+   sh /usr/local/src/player-select/install/alpine.sh
+   ```
+6. As root, move the data. Skip this step if `/etc/conf.d/player-select` already says `/var/lib/player-select`. It stops the service, keeps a copy in `/root`, creates the service user the way ha-deploy would, moves the data directory and `persons.json`, changes the four settings, drops the installer's backup job (the release brings its own), and starts the service again:
+
+   <!-- deploy/rehearse.sh runs the next block as it is written here -->
+   ```sh
+   set -eu
+   test ! -e /var/lib/player-select/data
+   test ! -e /var/lib/player-select/persons.json
+   rc-service player-select stop
+   (umask 077 && tar -czf /root/player-select-before-move.tar.gz -C /home/games data persons.json)
+   grep -q '^player-select:' /etc/group || addgroup -S player-select
+   id player-select >/dev/null 2>&1 || adduser -S -D -H -h /var/lib/player-select -s /sbin/nologin -G player-select player-select
+   install -d -m 0750 /var/lib/player-select
+   mv /home/games/data /home/games/persons.json /var/lib/player-select/
+   chown -R player-select:player-select /var/lib/player-select
+   sed -i \
+     -e "s#^RUN_USER=.*#RUN_USER='player-select'#" \
+     -e "s#^DATA_DIR=.*#DATA_DIR='/var/lib/player-select/data'#" \
+     -e "s#^PERSONS_FILE=.*#PERSONS_FILE='/var/lib/player-select/persons.json'#" \
+     -e "s#^LOG_DIR=.*#LOG_DIR='/var/log/player-select'#" /etc/conf.d/player-select
+   sed -i '/^# BEGIN player-select$/,/^# END player-select$/d' /etc/crontabs/games
+   rc-service player-select start
+   ```
+
+   Save it as a file and run that with `sh`, because `set -e` in a login shell closes the shell at the first error. Then open the catalog and check that your games and people are there. To go back, stop the service, move `data` and `persons.json` back to `/home/games`, give them to `games:games`, put the four settings back, and run the installer again.
+7. Adopt, and watch each step:
+
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy adopt player-select'
+   ```
+
+   It takes the commit from `/healthz`. If that names none (an install from a checkout with local changes), add `--sha <commit>`, with the merged commit, not one from before `deploy/app.toml`.
+8. Confirm that `/healthz` shows the commit and that the service still starts at boot, and drop the installer's backup job if step 6 was skipped:
+
+   ```sh
+   wget -q -O - http://127.0.0.1:<port>/healthz
+   rc-update show default | grep player-select
+   t=/etc/crontabs/player-select; [ ! -f $t ] || sed -i '/^# BEGIN player-select$/,/^# END player-select$/d' $t
+   ```
+9. Later, once it has run from `current` for a while, remove what the old install left, and the copy from step 6:
+
+   ```sh
+   find /opt/player-select -mindepth 1 -maxdepth 1 ! -name releases ! -name current -exec rm -rf {} +
+   rm -rf /home/games/logs /etc/player-select.conf /root/player-select-before-move.tar.gz
+   ```
+
+If the adoption fails, ha-deploy stops, undoes nothing, and says what to put back. To run the plain install again meanwhile, remove the link `/opt/player-select/current` and restart the service: the init script then uses the files in `/opt/player-select`.
+
+`deploy/rehearse.sh` runs steps 3 to 9, a second deploy, and a rollback with the real deployer in an Alpine container (the CI `release` job).
 
 ## Development and tests
 
@@ -227,6 +326,10 @@ python3 -m unittest discover -v -s tests/browser -p 'test_*.py'
 # The Alpine installer, stubbed (changes /etc and /opt: run it in a container)
 docker run --rm -v "$PWD:/src:ro" python:3.12-alpine sh /src/tests/installer/check.sh
 
+# The deployer, rehearsed on what is committed: old install, move, adopt, deploy, and rollback. It needs a full
+# clone (not a git worktree or a shallow clone) and the network
+docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
+
 # shellcheck, py_compile, systemd-analyze verify
 sh .github/scripts/lint.sh
 
@@ -236,7 +339,8 @@ python3 .github/scripts/privacy_scan.py
 
 - **Unit tests** discover every `tests/test_*.py`, so a new module needs no registration. The backup tests need the `sqlite3` tool. Test data is synthetic: `tests/_ged.py` builds a fake `.ged` backup in memory, and the people in tests are `Player A`, `Player B` and `Player C`.
 - **Browser tests** drive Chromium against the real server. Set `BROWSER_EXECUTABLE` to use an installed Chrome instead of Playwright's own, and `REQUIRE_BROWSER=1` to make a missing Playwright an error instead of a skip. CI sets it.
-- **Installer test** runs `install/alpine.sh` several times in `python:3.12-alpine`, with the system commands stubbed.
+- **Installer test** runs `install/alpine.sh` several times in `python:3.12-alpine`, with the system commands stubbed: a fresh install, re-runs, and an upgrade of an install in `/home/games`.
+- **Release rehearsal** (`deploy/rehearse.sh`) installs [ha-deploy](#continuous-deployment) at a pinned commit and runs the adoption steps above. `tests/test_deploy.py` checks the manifest, the build, and the init script without a container.
 - **Docs test** (`tests/test_docs.py`) fails if a route in `player_select_server.ROUTES` is missing from the API table above.
 
 CI runs on pushes to `main`, pull requests, weekly and on demand. The unit tests run on Python 3.11 to 3.14; no test may be skipped. Every third-party action is pinned to a full commit SHA, and Dependabot updates them weekly.

@@ -13,7 +13,7 @@ Standard library only. Serves:
   POST /api/dup-ack     {"work", "platform"}
   POST /api/import/gameeye      multipart: ged (required), csv; stages a dry run (32 MiB)
   POST /api/import/<id>/apply   {"confirm_removals"?: bool}
-  GET  /healthz         "ok"
+  GET  /healthz         {"status": "ok", "commit": "<sha>"}; commit only when a COMMIT file names one
 
 Every response carries X-PlayerSelect-Server: 1 and X-PlayerSelect-Api: 1. Every 4xx/5xx body is
 {"error": "<code>", "detail": "<text>"}, the standard library's own errors included. JSON request
@@ -53,6 +53,11 @@ from ps.importer import ImportFailure
 API_VERSION = "1"
 JSON_MAX = 64 * 1024
 DB_NAME = "player_select.db"
+# The directory this code was started from, links resolved. ha-deploy runs the server through a link to the
+# running release and moves that link before it restarts the service: a path through the link would let the old
+# process answer /healthz with the new release's commit.
+HERE = Path(__file__).resolve().parent
+COMMIT_RE = re.compile(rb"[0-9a-f]{40}")
 PAGES = ["/", "/games", "/items", "/up-next", "/duplicates", "/import"]
 ROUTES: list[tuple[str, str]] = (
     [("GET", p) for p in PAGES]
@@ -90,6 +95,17 @@ def atomic_write(path: str, data: bytes) -> None:
         except OSError:
             pass
         raise
+
+
+def read_commit(path: Path) -> str | None:
+    """The full commit SHA on line 1 of a COMMIT file (ha-deploy and install/alpine.sh write one beside this
+    script); None when the file is absent, unreadable or malformed."""
+    try:
+        with open(path, "rb") as f:
+            first = f.read(512).split(b"\n", 1)[0]
+    except OSError:
+        return None
+    return first.decode("ascii") if COMMIT_RE.fullmatch(first) else None
 
 
 def dump(obj) -> bytes:
@@ -379,7 +395,8 @@ def make_handler(app: App):
             if path == "/api/catalog":
                 return self.guarded(self.catalog_get)
             if path == "/healthz":
-                return self.send(200, b"ok", "text/plain")
+                commit = read_commit(HERE / "COMMIT")  # on every request, never cached
+                return self.json(200, {"status": "ok", **({"commit": commit} if commit else {})})
             self.error(404, "not_found", "no such route")
 
         do_HEAD = do_GET
@@ -427,13 +444,12 @@ def load_persons(path: str | None) -> list[dict]:
 
 def main() -> None:
     os.umask(0o077)  # the database, its WAL files and staged uploads hold personal data: owner-only
-    here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(description="Serve the Player Select console catalog.")
     ap.add_argument("--port", type=int, default=8486)
     ap.add_argument("--bind", default="0.0.0.0")
     ap.add_argument("--data", default=os.path.expanduser("~/data"),
                     help="Directory holding player_select.db and imports/ (default: ~/data)")
-    ap.add_argument("--page", default=os.path.join(here, "catalog.html"))
+    ap.add_argument("--page", default=str(HERE / "catalog.html"))
     ap.add_argument("--nav", action="append", default=[], metavar="LABEL=URL",
                     help="Add a link to the page header, e.g. --nav 'Steam=https://steam.example.com/'")
     ap.add_argument("--persons", metavar="FILE", help="JSON list of {name, color} seeded at start-up")
