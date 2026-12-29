@@ -1,0 +1,61 @@
+#!/sbin/openrc-run
+# OpenRC service for Player Select. Installed unchanged as /etc/init.d/player-select, both by
+# install/alpine.sh and by ha-deploy's release mode (deploy/app.toml). Settings live in
+# /etc/conf.d/player-select, which OpenRC loads before this file:
+#   PORT          port to listen on
+#   NAV           header link, LABEL=URL with no spaces or quotes; empty for none
+#   DATA_DIR      the database, imports/, and backups/
+#   PERSONS_FILE  the person seed
+#   RUN_USER      the user (and group) the server runs as
+#   LOG_DIR       server.log and backup.log
+# An install from before /var/lib/player-select keeps its user and paths by naming them there.
+name="player-select"
+description="Player Select console catalog"
+
+: "${PORT:=8486}"
+: "${DATA_DIR:=/var/lib/player-select/data}"
+: "${PERSONS_FILE:=/var/lib/player-select/persons.json}"
+: "${RUN_USER:=player-select}"
+: "${LOG_DIR:=/var/log/player-select}"
+
+# Under release mode the code is the release that current points at; after a plain install it is in
+# /opt/player-select itself.
+if [ -e /opt/player-select/current ]; then
+	app_dir=/opt/player-select/current
+else
+	app_dir=/opt/player-select
+fi
+
+command="/usr/bin/python3"
+# OpenRC evaluates this line once more, which is what the inner quotes are for.
+command_args="${app_dir}/player_select_server.py --port '${PORT}' --data '${DATA_DIR}' --persons '${PERSONS_FILE}'"
+[ -z "${NAV:-}" ] || command_args="${command_args} --nav '${NAV}'"
+command_user="${RUN_USER}:${RUN_USER}"
+supervisor="supervise-daemon"
+respawn_delay=5
+output_log="${LOG_DIR}/server.log"
+error_log="${LOG_DIR}/server.log"
+
+depend() {
+	after net
+}
+
+# ha-deploy snapshots /var/lib/player-select and nothing else. A release that ran on data kept
+# elsewhere would look healthy while every rollback silently left its data alone, so it is refused.
+release_mode_ok() {
+	[ "$app_dir" = /opt/player-select/current ] || return 0
+	[ "$RUN_USER" = player-select ] || return 1
+	case "$DATA_DIR" in /var/lib/player-select/*) ;; *) return 1 ;; esac
+	case "$PERSONS_FILE" in /var/lib/player-select/*) ;; *) return 1 ;; esac
+}
+
+start_pre() {
+	if ! release_mode_ok; then
+		eerror "/opt/player-select/current is a release that ha-deploy manages, so the service must run as"
+		eerror "player-select with its data and persons file under /var/lib/player-select. Move them first"
+		eerror "(README, Continuous deployment), then fix /etc/conf.d/player-select."
+		return 1
+	fi
+	# The server creates its own log in it.
+	[ -d "$LOG_DIR" ] || checkpath -d -m 0750 -o "${RUN_USER}:${RUN_USER}" "$LOG_DIR"
+}

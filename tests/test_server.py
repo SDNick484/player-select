@@ -72,7 +72,8 @@ class TestBasics(ServerCase):
 
     def test_healthz(self):
         r = self.srv.get("/healthz")
-        self.assertEqual((r.status, r.text()), (200, "ok"))
+        self.assertEqual((r.status, r.json()), (200, {"status": "ok"}))  # a source tree has no COMMIT file
+        self.assertEqual(r.headers["content-type"], "application/json")
 
     def test_unknown_route_404(self):
         self.assert_error(self.srv.get("/nope"), 404, "not_found")
